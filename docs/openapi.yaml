@@ -1,0 +1,205 @@
+openapi: 3.0.3
+info:
+  title: Ride-Hailing API
+  version: 1.0.0
+  description: Core rider/driver API. Realtime events are documented in API.md.
+servers:
+  - url: https://api.example.com/v1
+security:
+  - bearerAuth: []
+paths:
+  /fare-estimate:
+    post:
+      summary: Upfront fare estimate with surge and ETA
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FareEstimateRequest'
+      responses:
+        '200':
+          description: Estimate
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FareEstimate'
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+  /trips:
+    post:
+      summary: Request a ride
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TripRequest'
+      responses:
+        '201':
+          description: Trip created, matching started
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Trip'
+        '409': { description: Rider already has an active trip }
+    get:
+      summary: Trip history (cursor pagination)
+      parameters:
+        - name: cursor
+          in: query
+          schema: { type: string }
+      responses:
+        '200':
+          description: Page of trips
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/Trip' }
+                  next_cursor: { type: string, nullable: true }
+  /trips/{tripId}:
+    get:
+      summary: Trip state with driver and ETA
+      parameters:
+        - $ref: '#/components/parameters/TripId'
+      responses:
+        '200':
+          description: Trip
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Trip'
+        '404': { description: Trip not found }
+  /trips/{tripId}/cancel:
+    post:
+      summary: Cancel trip (policy evaluated server-side)
+      parameters:
+        - $ref: '#/components/parameters/TripId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200': { description: Cancelled, fee if applicable }
+        '409': { description: Trip cannot be cancelled in current state }
+  /trips/{tripId}/accept:
+    post:
+      summary: Driver accepts dispatch offer (lease-checked)
+      parameters:
+        - $ref: '#/components/parameters/TripId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200': { description: Matched }
+        '409': { description: Offer expired or trip already assigned }
+  /trips/{tripId}/decline:
+    post:
+      summary: Driver declines dispatch offer
+      parameters:
+        - $ref: '#/components/parameters/TripId'
+      responses:
+        '200': { description: Declined, next dispatch wave started }
+  /trips/{tripId}/complete:
+    post:
+      summary: Driver completes trip; final fare and charge follow
+      parameters:
+        - $ref: '#/components/parameters/TripId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: Completed trip with final fare
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Trip'
+  /driver/online:
+    post:
+      summary: Driver goes online and enters dispatch pool
+      responses:
+        '200': { description: Online }
+  /driver/earnings:
+    get:
+      summary: Driver earnings and payout schedule
+      responses:
+        '200':
+          description: Earnings summary
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  today: { type: number }
+                  week: { type: number }
+                  pending_payout: { type: number }
+                  currency: { type: string, example: SAR }
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    TripId:
+      name: tripId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema: { type: string, format: uuid }
+  responses:
+    TooManyRequests:
+      description: Rate limited
+      headers:
+        Retry-After:
+          schema: { type: integer }
+  schemas:
+    Coordinates:
+      type: object
+      required: [lat, lng]
+      properties:
+        lat: { type: number, example: 24.7136 }
+        lng: { type: number, example: 46.6753 }
+    FareEstimateRequest:
+      type: object
+      required: [pickup, dropoff, vehicle_class]
+      properties:
+        pickup: { $ref: '#/components/schemas/Coordinates' }
+        dropoff: { $ref: '#/components/schemas/Coordinates' }
+        vehicle_class: { type: string, enum: [economy, comfort, xl, premium] }
+    FareEstimate:
+      type: object
+      properties:
+        fare_min: { type: number }
+        fare_max: { type: number }
+        surge_multiplier: { type: number, example: 1.4 }
+        eta_minutes: { type: number }
+        currency: { type: string, example: SAR }
+        estimate_id: { type: string, format: uuid }
+    TripRequest:
+      type: object
+      required: [pickup, dropoff, vehicle_class, payment_method_id]
+      properties:
+        pickup: { $ref: '#/components/schemas/Coordinates' }
+        dropoff: { $ref: '#/components/schemas/Coordinates' }
+        vehicle_class: { type: string, enum: [economy, comfort, xl, premium] }
+        payment_method_id: { type: string }
+        estimate_id: { type: string, format: uuid }
+    Trip:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        status:
+          type: string
+          enum: [requested, matched, arriving, in_progress, completed, cancelled, no_drivers]
+        pickup: { $ref: '#/components/schemas/Coordinates' }
+        dropoff: { $ref: '#/components/schemas/Coordinates' }
+        fare_estimate: { type: number, nullable: true }
+        fare_final: { type: number, nullable: true }
+        surge_multiplier: { type: number }
+        driver_id: { type: string, format: uuid, nullable: true }
+        eta_minutes: { type: number, nullable: true }
+        requested_at: { type: string, format: date-time }
